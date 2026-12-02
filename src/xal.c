@@ -582,6 +582,27 @@ xal_get_sb(struct xal *xal)
 	return &xal->sb;
 }
 
+int
+xal_sb_uuid_from_buf(const void *buf, size_t nbytes, uint8_t uuid[16])
+{
+	const size_t uuid_ofz = offsetof(struct xal_odf_sb, sb_uuid);
+	const size_t uuid_nbytes = sizeof(((struct xal_odf_sb *)NULL)->sb_uuid);
+	const uint8_t *bytes = buf;
+	uint32_t magicnum;
+
+	if (!buf || !uuid || nbytes < uuid_ofz + uuid_nbytes) {
+		return -EINVAL;
+	}
+	/* buf may sit at any address */
+	memcpy(&magicnum, bytes + offsetof(struct xal_odf_sb, magicnum), sizeof(magicnum));
+	if (be32toh(magicnum) != XAL_ODF_SB_MAGIC) {
+		return -EINVAL;
+	}
+	memcpy(uuid, bytes + uuid_ofz, uuid_nbytes);
+
+	return 0;
+}
+
 uint32_t
 xal_get_sb_blocksize(struct xal *xal)
 {

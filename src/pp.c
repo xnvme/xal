@@ -66,6 +66,12 @@ xal_pp(struct xal *xal)
 	wrtn += printf("  sb.agblklog: %" PRIu8 "\n", xal->sb.agblklog);
 	wrtn += printf("  sb.agcount: %" PRIu32 "\n", xal->sb.agcount);
 	wrtn += printf("  sb.dirblocksize: %" PRIu32 "\n", xal->sb.dirblocksize);
+	wrtn += printf("  sb.uuid: ");
+	for (size_t i = 0; i < sizeof(xal->sb.uuid); i++) {
+		wrtn += printf("%s%02x", (i == 4 || i == 6 || i == 8 || i == 10) ? "-" : "",
+			       xal->sb.uuid[i]);
+	}
+	wrtn += printf("\n");
 
 	switch (be->type) {
 	case XAL_BACKEND_XFS:

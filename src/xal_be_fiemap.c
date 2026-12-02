@@ -25,6 +25,7 @@
 #include <xal_be_fiemap_inotify.h>
 #include <xal_be_fiemap_lease.h>
 #include <xal_odf.h>
+#include <xfs/xfs.h>
 
 KHASH_MAP_INIT_STR(path_to_inode, struct xal_inode *)
 
@@ -554,12 +555,13 @@ int
 xal_be_fiemap_open(struct xal **xal, char *mountpoint, struct xal_opts *opts)
 {
 	struct xal *cand;
+	struct xfs_fsop_geom geom = {0};
 	struct stat sb, root;
 	struct statfs fs;
 	struct xal_be_fiemap *be;
 	char shm_name[XAL_PATH_MAXLEN + 9];
 	const char *shm;
-	int nallocated, err;
+	int nallocated, err, fd;
 
 	if (!mountpoint) {
 		XAL_DEBUG("FAILED: No mountpoint given");
@@ -731,6 +733,15 @@ xal_be_fiemap_open(struct xal **xal, char *mountpoint, struct xal_opts *opts)
 
 	cand->sb.blocksize = fs.f_bsize;
 	cand->sb.rootino = sb.st_ino;
+
+	// XFS tells the unique id with its geometry; on another file system it stays zeroed
+	fd = open(be->mountpoint, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd >= 0) {
+		if (!ioctl(fd, XFS_IOC_FSGEOMETRY, &geom)) {
+			memcpy(cand->sb.uuid, geom.uuid, sizeof(cand->sb.uuid));
+		}
+		close(fd);
+	}
 
 	if (opts->shm_name) {
 		if (strlen(opts->shm_name) > XAL_PATH_MAXLEN) {
