@@ -24,6 +24,7 @@ apt-get -qy install \
  nbdkit \
  pipx \
  sudo \
+ uuid-dev \
  xfslibs-dev \
  xfsprogs
 
