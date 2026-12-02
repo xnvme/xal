@@ -240,6 +240,7 @@ struct xal_sb {
 	uint32_t agcount;      ///< Number of allocation groups
 	uint32_t dirblocksize; ///< Size of a directory block, in bytes
 	uint32_t lba_blksze;   ///< LBA block size
+	uint8_t uuid[16];      ///< Unique id of the file system, as a user sees it; zero if unknown
 };
 
 /**
@@ -353,6 +354,22 @@ xal_get_sb(struct xal *xal);
 
 uint32_t
 xal_get_sb_blocksize(struct xal *xal);
+
+/**
+ * Read the unique id of a file system out of the first block of its device
+ *
+ * For a caller that reads a device by its own means and has to tell whether it holds the file
+ * system of a handle: the id equals the uuid of xal_get_sb() when it does.
+ *
+ * @param buf The first bytes of the device
+ * @param nbytes Number of bytes in buf
+ * @param uuid Where to store the id
+ *
+ * @return On success a 0 is returned. -EINVAL when buf does not start with an XFS superblock, or
+ * holds too few bytes to tell.
+ */
+int
+xal_sb_uuid_from_buf(const void *buf, size_t nbytes, uint8_t uuid[16]);
 
 typedef int (*xal_walk_cb)(struct xal *xal, struct xal_inode *inode, void *cb_args, int level);
 

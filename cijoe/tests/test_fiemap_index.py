@@ -9,6 +9,7 @@ prep_and_test.yaml leaves it, and skip otherwise.
 import errno
 
 from test_bmap import compare_to_xfs_bmap
+from test_handle import sb_uuid
 from test_index import compare_to_find
 from test_lookup import DEEP_FILE, LONG_NAME_FILE, lookup
 
@@ -17,6 +18,13 @@ def test_compare_to_find(cijoe, require_mount):
     """The index 'xal --find' prints matches the one from 'find'"""
 
     compare_to_find(cijoe, "xal_find_fiemap.output", "--backend fiemap")
+
+
+def test_sb_uuid(cijoe, require_mount):
+    """The unique id of the mount is the one in the superblock on the device"""
+
+    got, want = sb_uuid(cijoe, "--backend fiemap")
+    assert got == want
 
 
 def test_compare_to_xfs_bmap(cijoe, require_mount):

@@ -458,6 +458,30 @@ test_inode_path_dirty_returns_estale(void)
 	return 0;
 }
 
+static int
+test_sb_uuid_from_buf(void)
+{
+	const uint8_t want[16] = {0x49, 0x36, 0x5e, 0x32, 0x37, 0xad, 0x43, 0x89,
+				  0x8e, 0x81, 0xce, 0xc2, 0x8c, 0xdf, 0x4e, 0xdc};
+	uint8_t block[512 + 1] = {0};
+	uint8_t *sb = block + 1; // not aligned, as a caller's buffer may be
+	uint8_t got[16] = {0};
+
+	TEST_ASSERT(xal_sb_uuid_from_buf(sb, 512, got) == -EINVAL);
+
+	memcpy(sb, "XFSB", 4);
+	memcpy(sb + 32, want, sizeof(want));
+	TEST_ASSERT(xal_sb_uuid_from_buf(sb, 512, got) == 0);
+	TEST_ASSERT(memcmp(got, want, sizeof(want)) == 0);
+
+	TEST_ASSERT(xal_sb_uuid_from_buf(sb, 48, got) == 0);
+	TEST_ASSERT(xal_sb_uuid_from_buf(sb, 47, got) == -EINVAL);
+	TEST_ASSERT(xal_sb_uuid_from_buf(NULL, 512, got) == -EINVAL);
+	TEST_ASSERT(xal_sb_uuid_from_buf(sb, 512, NULL) == -EINVAL);
+
+	return 0;
+}
+
 int
 main(void)
 {
@@ -480,6 +504,7 @@ main(void)
 	TEST_RUN(test_inode_path_invalid_args);
 	TEST_RUN(test_inode_path_malformed_parent);
 	TEST_RUN(test_inode_path_dirty_returns_estale);
+	TEST_RUN(test_sb_uuid_from_buf);
 
 	return failures;
 }

@@ -41,15 +41,6 @@ typedef uint32_t xfs_nlink_t; // NOTE: This is defined as '__u32'
 
 #include <xfs/xfs_types.h>
 
-/**
- * We do not want to depend on a library providing uuid_t since we are not using
- * it for anything but basic printing and byte-wise comparison. Thus, this
- * simple representation here.
- */
-typedef struct {
-	uint8_t uuid[16];
-} uuid_t;
-
 /// The following are hand-picked from xfs/xfs_format.h
 
 /**
@@ -57,6 +48,7 @@ typedef struct {
  */
 #define XAL_ODF_LABEL_MAX 12
 
+#define XAL_ODF_SB_MAGIC 0x58465342   /* 'XFSB' */
 #define XAL_ODF_AGF_MAGIC 0x58414746  /* 'XAGF' */
 #define XAL_ODF_AGI_MAGIC 0x58414749  /* 'XAGI' */
 #define XAL_ODF_AGFL_MAGIC 0x5841464c /* 'XAFL' */
@@ -77,12 +69,12 @@ typedef struct {
  * The XFS Superblock on-disk representation in v5 format
  */
 struct xal_odf_sb {
-	uint32_t magicnum;  ///< magic number == XAL_SB_MAGIC
+	uint32_t magicnum;  ///< magic number == XAL_ODF_SB_MAGIC
 	uint32_t blocksize; ///< logical block size, bytes
 
 	uint8_t _reserved_1[24];
 
-	uuid_t sb_uuid; ///< User-visible file system unique id
+	uint8_t sb_uuid[16]; ///< User-visible file system unique id
 
 	uint8_t _reserved_2[8];
 
@@ -117,7 +109,7 @@ struct xal_odf_sb {
 
 	uint8_t _reserved_8[56];
 
-	uuid_t meta_uuid; ///< metadata file system unique id
+	uint8_t meta_uuid[16]; ///< metadata file system unique id
 };
 
 struct xal_odf_agf {
@@ -146,7 +138,7 @@ struct xal_odf_agf {
 
 	uint32_t agf_longest;	/* longest free space */
 	uint32_t agf_btreeblks; /* # of blocks held in AGF btrees */
-	uuid_t agf_uuid;	/* uuid of filesystem */
+	uint8_t agf_uuid[16];	/* uuid of filesystem */
 
 	uint32_t agf_rmap_blocks;     /* rmapbt blocks used */
 	uint32_t agf_refcount_blocks; /* refcountbt blocks used */
@@ -202,8 +194,8 @@ struct xal_odf_agi {
 	/*
 	 * This marks the end of logging region 1 and start of logging region 2.
 	 */
-	uuid_t agi_uuid;  /* uuid of filesystem */
-	uint32_t agi_crc; /* crc of agi sector */
+	uint8_t agi_uuid[16]; /* uuid of filesystem */
+	uint32_t agi_crc;     /* crc of agi sector */
 	uint32_t agi_pad32;
 	uint64_t agi_lsn; /* last write sequence */
 
@@ -219,7 +211,7 @@ struct xal_odf_agi {
 struct xal_odf_agfl {
 	uint32_t magicnum;
 	uint32_t seqno;
-	uuid_t agfl_uuid;
+	uint8_t agfl_uuid[16];
 	uint64_t agfl_lsn;
 	uint32_t agfl_crc;
 } __attribute__((packed));
@@ -315,7 +307,7 @@ struct xal_odf_dinode {
 	/* fields only written to during inode creation */
 	xfs_timestamp_t di_crtime; /* time created */
 	uint64_t ino;		   ///< inode number in absolute format
-	uuid_t di_uuid;		   /* UUID of the filesystem */
+	uint8_t di_uuid[16];	   /* UUID of the filesystem */
 
 	/* structure must be padded to 64 bit alignment */
 };
@@ -350,7 +342,7 @@ struct xal_odf_btree_sfmt {
 	uint64_t blkno; ///< blkno; seems like this is only filled when mkfs use-crc; also reported
 			///< in unit of SECTORS!
 	uint64_t bb_lsn;
-	uuid_t bb_uuid;
+	uint8_t bb_uuid[16];
 	uint32_t bb_owner;
 	uint32_t bb_crc; ///< In little-endian
 };
@@ -367,7 +359,7 @@ struct xal_odf_btree_lfmt {
 
 	uint64_t blkno; ///< blkno; seems like this is only filled when mkfs use-crc
 	uint64_t bb_lsn;
-	uuid_t bb_uuid;
+	uint8_t bb_uuid[16];
 	uint64_t bb_owner;
 	uint32_t bb_crc; ///< In little-endian
 	uint32_t bb_pad;
@@ -390,7 +382,7 @@ struct xfs_odf_dir_blk_hdr {
 	uint32_t crc;
 	uint64_t blkno;
 	uint64_t lsn;
-	uuid_t uuid;
+	uint8_t uuid[16];
 	uint64_t owner;
 	uint8_t _pad[16];
 };
@@ -408,7 +400,7 @@ struct xal_btree_lblock {
 	/* version 5 filesystem fields start here */
 	uint64_t btree_blkno;
 	uint64_t btree_lsn;
-	uuid_t btree_uuid;
+	uint8_t btree_uuid[16];
 	uint64_t btree_owner;
 	uint32_t btree_crc;
 	uint32_t btree_pad;
