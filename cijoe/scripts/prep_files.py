@@ -184,6 +184,37 @@ def provoke_odf_fmt_btree_no_attr_fork(args: Namespace, cijoe: Cijoe) -> int:
     return 0
 
 
+def provoke_odf_dir_unused_entry(args: Namespace, cijoe: Cijoe) -> int:
+    """
+    Make a directory of each block layout with an early entry removed, so that an unused entry
+    comes before the rest of its directory block: one block of 50 entries, data blocks of 600,
+    and a btree from 1000 long names written with O_DIRECT, as in
+    provoke_odf_fmt_btree_no_attr_fork().
+    """
+
+    base = args.mountpoint / "should-be-dir-unused-entry"
+    btree = base / "btree"
+
+    for cmd in [
+        f"mkdir -p {base}/block {base}/data {btree}",
+        f"seq -f '{base}/block/f%04g' 0 49 | xargs touch",
+        f"seq -f '{base}/data/f%04g' 0 599 | xargs touch",
+        (
+            "pad=$(printf 'a%.0s' $(seq 238)); "
+            'i=0; while [ "$i" -lt 1000 ]; do '
+            f'dd if=/dev/urandom of={btree}/long-name-$(printf %06d "$i")-$pad bs=4K count=1 '
+            "oflag=direct status=none || break"
+            '; i=$((i + 1)); done; [ "$i" -eq 1000 ]'
+        ),
+        f"rm {base}/block/f0010 {base}/data/f0010 {btree}/long-name-000010-*",
+    ]:
+        err, state = cijoe.run(cmd)
+        if err:
+            return err
+
+    return 0
+
+
 def provoke_odf_file_fmt_local(args: Namespace, cijoe: Cijoe) -> int:
     """Create empty files, these should be represented as FMT_LOCAL?"""
 
@@ -323,6 +354,9 @@ def populate(args, cijoe) -> int:
         return err
 
     if err := provoke_odf_fmt_btree_no_attr_fork(args, cijoe):
+        return err
+
+    if err := provoke_odf_dir_unused_entry(args, cijoe):
         return err
 
     if err := provoke_odf_file_fmt_local(args, cijoe):

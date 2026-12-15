@@ -99,3 +99,30 @@ def test_btree_without_attr_fork(cijoe):
         fields = dict(re.findall(r"(\S+) = (\S+)", out.read_text()))
         assert fields.get("core.format") == "3", f"{name} is not in btree format: {fields}"
         assert fields.get("core.forkoff") == "0", f"{name} has an attr fork: {fields}"
+
+
+def test_dir_unused_entry(cijoe):
+    """
+    provoke_odf_dir_unused_entry() must give its directories one block, more than one of the 8 KiB
+    data blocks prep_xfs makes, and a btree; test_compare_to_find() then checks that xal lists the
+    entries after the unused one
+    """
+
+    dev_path = cijoe.getconf("xal.dev_path", None)
+    artifacts = Path(cijoe.getconf("xal.artifacts.path"))
+    fields = {}
+
+    for name in ["block", "data", "btree"]:
+        path = f"/should-be-dir-unused-entry/{name}"
+        out = artifacts / f"unused_entry_{name}.xfs_db"
+        err, state = cijoe.run(
+            f"xfs_db -r -c 'path {path}' -c 'print core.format core.nextents core.size' "
+            f"{dev_path} > {out}"
+        )
+        assert not err, f"xfs_db failed on {path}"
+        fields[name] = dict(re.findall(r"(\S+) = (\S+)", out.read_text()))
+
+    block, data, btree = fields["block"], fields["data"], fields["btree"]
+    assert block.get("core.format") == "2" and block.get("core.nextents") == "1", block
+    assert data.get("core.format") == "2" and int(data.get("core.size", 0)) > 8192, data
+    assert btree.get("core.format") == "3", btree
