@@ -29,6 +29,9 @@ static int
 decode_dentry(void *buf, struct xal_inode *dentry);
 
 static int
+dblock_entries_end(struct xal *xal, uint8_t *dblock, uint64_t *end);
+
+static int
 retrieve_dinodes_via_iab3(struct xal *xal, struct xal_ag *ag, uint64_t blkno, uint64_t *index);
 
 static int
@@ -906,6 +909,7 @@ btree_lblock_decode_leaf_records(struct xal *xal, void *buf, struct xal_inode *s
 
 			union xal_odf_btree_magic *magic = (void *)(dblock);
 			size_t ofz_disk = xal_fsbno_offset(xal, fsbno);
+			uint64_t end;
 			int err;
 
 			XAL_DEBUG("INFO:  fsbno(0x%" PRIu64 ") @ ofz(%" PRIu64 ")", fsbno,
@@ -929,21 +933,27 @@ btree_lblock_decode_leaf_records(struct xal *xal, void *buf, struct xal_inode *s
 				return err;
 			}
 
-			for (uint64_t ofz = 64; ofz < xal->sb.dirblocksize;) {
+			err = dblock_entries_end(xal, dblock, &end);
+			if (err) {
+				return err;
+			}
+
+			for (uint64_t ofz = 64; ofz < end;) {
 				uint8_t *dentry_cursor = dblock + ofz;
 				struct xal_inode dentry = {0};
 				uint32_t slot;
+				int nbytes;
 
-				ofz += decode_dentry(dentry_cursor, &dentry);
+				nbytes = decode_dentry(dentry_cursor, &dentry);
+				if (!nbytes) {
+					XAL_DEBUG("FAILED: directory entry of length 0");
+					return -EINVAL;
+				}
+				ofz += nbytes;
 
-				/**
-				 * Seems like the only way to determine that there are no more
-				 * entries are if one start to decode uinvalid entries.
-				 * Such as a namelength of 0 or inode number 0.
-				 * Thus, checking for that here.
-				 */
+				// An unused entry: the space of a removed entry, or free space
 				if ((!dentry.ino) || (!dentry.namelen)) {
-					break;
+					continue;
 				}
 
 				/**
@@ -1507,6 +1517,29 @@ decode_dentry(void *buf, struct xal_inode *dentry)
 	return nbytes;
 }
 
+// A single-block directory ends its entries at its leaf entries, followed by an 8-byte tail
+// holding their be32 count; a data block's entries run to the end of the block.
+static int
+dblock_entries_end(struct xal *xal, uint8_t *dblock, uint64_t *end)
+{
+	union xal_odf_btree_magic *magic = (void *)dblock;
+	uint64_t count;
+
+	*end = xal->sb.dirblocksize;
+	if (be32toh(magic->num) != XAL_ODF_DIR3_BLOCK_MAGIC) {
+		return 0;
+	}
+
+	count = be32toh(*(uint32_t *)(dblock + *end - 8));
+	if (64 + 8 + count * 8 > *end) {
+		XAL_DEBUG("FAILED: leaf count(%" PRIu64 ") overruns the block", count);
+		return -EINVAL;
+	}
+	*end -= count * 8 + 8;
+
+	return 0;
+}
+
 /**
  * Read a directory-block from disk and process the directory-entries within.
  */
@@ -1517,6 +1550,7 @@ process_dinode_dir_extents_dblock(struct xal *xal, uint64_t fsbno, struct xal_in
 	uint8_t dblock[ODF_BLOCK_FS_BYTES_MAX] = {0};
 	union xal_odf_btree_magic *magic = (void *)(dblock);
 	size_t ofz_disk = xal_fsbno_offset(xal, fsbno);
+	uint64_t end;
 	int err;
 
 	XAL_DEBUG("ENTER");
@@ -1535,21 +1569,27 @@ process_dinode_dir_extents_dblock(struct xal *xal, uint64_t fsbno, struct xal_in
 		return err;
 	}
 
-	for (uint64_t ofz = 64; ofz < xal->sb.dirblocksize;) {
+	err = dblock_entries_end(xal, dblock, &end);
+	if (err) {
+		return err;
+	}
+
+	for (uint64_t ofz = 64; ofz < end;) {
 		uint8_t *dentry_cursor = dblock + ofz;
 		struct xal_inode dentry = {0};
 		uint32_t slot;
+		int nbytes;
 
-		ofz += decode_dentry(dentry_cursor, &dentry);
+		nbytes = decode_dentry(dentry_cursor, &dentry);
+		if (!nbytes) {
+			XAL_DEBUG("FAILED: directory entry of length 0");
+			return -EINVAL;
+		}
+		ofz += nbytes;
 
-		/**
-		 * Seems like the only way to determine that there are no more
-		 * entries are if one start to decode uinvalid entries.
-		 * Such as a namelength of 0 or inode number 0.
-		 * Thus, checking for that here.
-		 */
+		// An unused entry: the space of a removed entry, or free space
 		if ((!dentry.ino) || (!dentry.namelen)) {
-			break;
+			continue;
 		}
 
 		/**
