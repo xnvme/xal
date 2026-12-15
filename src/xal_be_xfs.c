@@ -1434,11 +1434,18 @@ process_dinode_dir_local(struct xal *xal, struct xal_odf_dinode *dinode, struct 
 	return 0;
 }
 
-/**
- * For some reason then di_big_nextents is populated. As far as i understand that should
- * not happen for format=0x2 "extents" as this should have all extent-records inline in the
- * inode. Thus this abomination... just grabbing whatever has a value...
- */
+// The data fork's extent count: the 64-bit field on an inode with large extent counts, where the
+// 32-bit one holds the attr fork's
+static uint64_t
+dinode_data_extents(struct xal_odf_dinode *dinode)
+{
+	if (dinode->di_version >= 3 && (be64toh(dinode->di_flags2) & XAL_DIFLAG2_NREXT64)) {
+		return be64toh(dinode->di_big_nextents);
+	}
+
+	return be32toh(dinode->di_nextents);
+}
+
 static int
 process_dinode_file_extents(struct xal *xal, struct xal_odf_dinode *dinode, struct xal_inode *self)
 {
@@ -1447,8 +1454,7 @@ process_dinode_file_extents(struct xal *xal, struct xal_odf_dinode *dinode, stru
 	uint64_t nextents;
 	int err;
 
-	nextents =
-	    (dinode->di_nextents) ? be32toh(dinode->di_nextents) : be64toh(dinode->di_big_nextents);
+	nextents = dinode_data_extents(dinode);
 
 	XAL_DEBUG("ENTER: File Extents -- Dinode Inline");
 	XAL_DEBUG("INFO: name(%.*s)", self->namelen, self->name);
@@ -1665,18 +1671,10 @@ process_dinode_dir_extents(struct xal *xal, struct xal_odf_dinode *dinode, struc
 {
 	struct pair_u64 *extents = (void *)(((uint8_t *)dinode) + sizeof(struct xal_odf_dinode));
 	const uint32_t fsblk_per_dblk = xal->sb.dirblocksize / xal->sb.blocksize;
-	uint64_t nextents = be32toh(dinode->di_nextents);
+	uint64_t nextents = dinode_data_extents(dinode);
 	int64_t nbytes = be64toh(dinode->size);
 	int err;
 
-	/**
-	 * For some reason then di_big_nextents is populated. As far as i understand that should
-	 * not happen for format=0x2 "extents" as this should have all extent-records inline in the
-	 * inode. Thus this abomination... just grabbing whatever has a value...
-	 */
-	if (!nextents) {
-		nextents = be64toh(dinode->di_big_nextents);
-	}
 	XAL_DEBUG("INFO:       nextents(%" PRIu64 ")", nextents);
 	XAL_DEBUG("INFO: fsblk_per_dblk(%" PRIu32 ")", fsblk_per_dblk);
 	XAL_DEBUG("INFO:         nbytes(%" PRIu64 ")", nbytes);
