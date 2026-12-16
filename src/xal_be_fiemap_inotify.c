@@ -455,13 +455,14 @@ check_events(struct xal *xal, struct xal_inotify *inotify)
 				continue;
 			}
 
-			/* The index skips symlinks, special files and mount points, so an event
-			 * naming an entry it lacks is ignored when statx() finds one of those
-			 * there. Only a clean index is consulted: xal_inode_path() refuses a dirty
-			 * one, and a failed index lacking an entry proves nothing. The lookup reads
-			 * the watch map and the pools, which xal_index() rewrites under index_lock;
-			 * while xal->indexing is set, or when the trylock fails, the event counts
-			 * as a change. */
+			/* An event naming an entry a clean index lacks is ignored when the event
+			 * removes the entry, which the index never held, or when statx() finds a
+			 * symlink, special file or mount point there, which the index skips. Only a
+			 * clean index is consulted: xal_inode_path() refuses a dirty one, and a
+			 * failed index lacking an entry proves nothing. The lookup reads the watch
+			 * map and the pools, which xal_index() rewrites under index_lock; while
+			 * xal->indexing is set, or when the trylock fails, the event counts as a
+			 * change. */
 			if (event->len && !atomic_load(&xal->indexing) &&
 			    !pthread_mutex_trylock(&inotify->index_lock)) {
 				bool missing;
@@ -472,8 +473,10 @@ check_events(struct xal *xal, struct xal_inotify *inotify)
 				    !inode;
 				pthread_mutex_unlock(&inotify->index_lock);
 
-				if (missing && path_is_skipped(path)) {
-					XAL_DEBUG("INFO: ignoring event on skipped entry; name(%s)",
+				if (missing && ((event->mask & (IN_DELETE | IN_MOVED_FROM)) ||
+						path_is_skipped(path))) {
+					XAL_DEBUG("INFO: ignoring event on an entry the index "
+						  "lacks; name(%s)",
 						  event->name);
 					i += sizeof(struct inotify_event) + event->len;
 					continue;
