@@ -296,6 +296,52 @@ test_mark_dirty(void)
 	return 0;
 }
 
+// A secondary's lookup map is refused once the primary has re-indexed, until it is built again
+static int
+test_hashmap_after_reindex(void)
+{
+	const char *shm_name = "xal_test_shm_reindex";
+	char path[XAL_INODE_PATH_MAXLEN + 1];
+	struct xal_inode *root, *inode;
+	struct xal *secondary;
+	struct xal *primary;
+	int err;
+
+	shm_cleanup(shm_name);
+
+	err = open_primary(shm_name, &primary);
+	TEST_ASSERT(err == 0);
+
+	root = xal_get_root(primary);
+	TEST_ASSERT(root && root->content.dentries.count > 0);
+	inode = xal_inode_at(primary, root->content.dentries.inodes_idx);
+	TEST_ASSERT(xal_inode_path(primary, inode, path, sizeof(path)) > 0);
+
+	err = xal_from_shm(shm_name, &secondary);
+	TEST_ASSERT(err == 0);
+	err = xal_build_lookup_hashmap(secondary);
+	TEST_ASSERT(err == 0);
+	err = xal_get_inode(secondary, path, &inode);
+	TEST_ASSERT(err == 0);
+
+	err = xal_index(primary);
+	TEST_ASSERT(err == 0);
+
+	err = xal_get_inode(secondary, path, &inode);
+	TEST_ASSERT(err == -ESTALE);
+
+	err = xal_build_lookup_hashmap(secondary);
+	TEST_ASSERT(err == 0);
+	err = xal_get_inode(secondary, path, &inode);
+	TEST_ASSERT(err == 0);
+	TEST_ASSERT(strcmp(inode->name, strrchr(path, '/') + 1) == 0);
+
+	xal_close(secondary);
+	xal_close(primary);
+
+	return 0;
+}
+
 // Closing the primary marks an attached secondary stale and unlinks the regions
 static int
 test_primary_close(void)
@@ -344,6 +390,7 @@ main(int argc, char *argv[])
 	TEST_RUN(test_handoff);
 	TEST_RUN(test_name_taken);
 	TEST_RUN(test_mark_dirty);
+	TEST_RUN(test_hashmap_after_reindex);
 	TEST_RUN(test_primary_close);
 
 	return failures;
