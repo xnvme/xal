@@ -20,7 +20,8 @@ struct xal_be_fiemap {
 	char *subtree; ///< Optional absolute path at/under mountpoint to scope the index to; NULL =
 		       ///< whole mount
 	struct xal_inotify *inotify;
-	void *path_inode_map; ///< Map of paths to inodes
+	void *path_inode_map;	///< Map of paths to inodes
+	int path_inode_map_seq; ///< seq_lock value of the index path_inode_map was built from
 
 	struct xal_reflink
 	    *reflink; ///< Reflink-snapshot state; non-NULL in XAL_WATCHMODE_REFLINK_SNAPSHOT
