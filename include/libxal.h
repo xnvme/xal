@@ -676,6 +676,9 @@ xal_inode_is_file(struct xal_inode *inode);
  * In hashmap mode a lookup racing xal_index() in another thread of the same process can compare
  * against a key that the re-index has already freed. Serialising the two avoids it.
  *
+ * On a handle from xal_from_shm() with a map from xal_build_lookup_hashmap(), a lookup below the
+ * indexed root returns -ESTALE once the primary has re-indexed, until the map is built again.
+ *
  * @param xal The xal struct obtained when opened with xal_open()
  * @param path Absolute path to the file or directory. If opened with the XFS backend, the path
  should be given as if it was mounted at root ("/").
@@ -694,6 +697,11 @@ xal_get_inode(struct xal *xal, char *path, struct xal_inode **inode);
  * called but the caller wants constant-time inode lookup via xal_get_inode(). Walks
  * the existing tree and populates the hash map locally. Any previously existing
  * map is replaced.
+ *
+ * The map points into the index it was built from: on a handle from xal_from_shm(), a lookup
+ * below the indexed root returns -ESTALE once the primary has re-indexed, until the map is built
+ * again. Building frees the previous map, so it must not run alongside a lookup or another build
+ * on the same handle.
  *
  * Note: xal must use backend FIEMAP.
  *

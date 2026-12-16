@@ -126,6 +126,14 @@ changes, rewriting the pools in place under a sequence lock. Attached readers se
 without reattaching, but a walk that raced the rewrite fails with `-ESTALE`; check
 `xal_is_dirty()`, or retry.
 
+A reader that built a lookup map with `xal_build_lookup_hashmap()` is the exception: the map
+points into the pools as they were, so after a re-index `xal_get_inode()`, `xal_get_extents()`
+and `xal_get_dentries()` fail with `-ESTALE` for any path below the indexed root until the
+reader builds the map again. On `-ESTALE`, such a reader waits until `xal_is_dirty()` is false,
+builds the map again, and retries; a build that fails with `-ESTALE` is repeated the same way.
+The build frees the old map, so no lookup or other build may run on the same handle during it:
+one thread rebuilds while the others wait, or each thread uses its own handle.
+
 `XAL_WATCHMODE_REFLINK_SNAPSHOT` also pins the blocks, so that only a re-index by this server can
 change what a reader sees. See `enum xal_watchmode` in `libxal.h` for the guarantee in
 full.

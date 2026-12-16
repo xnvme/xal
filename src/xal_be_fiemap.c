@@ -1371,6 +1371,7 @@ xal_be_fiemap_index(struct xal *xal)
 
 exit:
 	atomic_fetch_add(xal->seq_lock, 1);
+	be->path_inode_map_seq = xal_get_seq_lock(xal);
 	xal_mark_index_done(xal, err);
 
 	if (be->inotify) {
@@ -1458,6 +1459,7 @@ xal_build_lookup_hashmap(struct xal *xal)
 		return -ENOMEM;
 	}
 
+	be->path_inode_map_seq = xal_get_seq_lock(xal);
 	err = build_hashmap_walk(xal, root, path, sizeof(path));
 	if (err) {
 		XAL_DEBUG("FAILED: build_hashmap_walk(); err(%d)", err);
@@ -1517,7 +1519,13 @@ xal_be_fiemap_get_inode(struct xal *xal, char *path, struct xal_inode **inode)
 
 	if (be->path_inode_map) {
 		kh_path_to_inode_t *map = be->path_inode_map;
-		khiter_t iter = kh_get(path_to_inode, map, path);
+		khiter_t iter;
+
+		if (be->path_inode_map_seq != xal_get_seq_lock(xal)) {
+			XAL_DEBUG("FAILED: map built from an earlier index");
+			return -ESTALE;
+		}
+		iter = kh_get(path_to_inode, map, path);
 
 		if (iter == kh_end(map)) {
 			XAL_DEBUG("FAILED: kh_get(%s)", path);
