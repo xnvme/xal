@@ -16,7 +16,7 @@
 
 #include "test.h"
 
-// Uses xal_be_fiemap_open() on a directory of only subdirectories, so FIEMAP is never called.
+// Uses xal_be_fiemap_open() on directories with no regular files, so FIEMAP is never called.
 // Needs root for the unmount case, skipped without it. Usage: xal_test_inotify [basedir=/tmp]
 
 #define POLL_TIMEOUT_MS 2000
@@ -130,6 +130,49 @@ test_dirty_detection_on_delete(void)
 
 	TEST_ASSERT(poll_until_dirty(xal, POLL_TIMEOUT_MS));
 
+	xal_close(xal);
+	rmdir(tmpdir);
+
+	return 0;
+}
+
+// Removing a symlink or FIFO the index skips, or renaming one out of the tree, must leave xal clean
+static int
+test_skipped_entry_removal(void)
+{
+	char tmpdir[256], link[300], fifo[300], outside[300], sentinel[300];
+	struct xal *xal;
+	int fd, err;
+
+	err = make_tmpdir(tmpdir, sizeof(tmpdir));
+	TEST_ASSERT(err == 0);
+
+	snprintf(link, sizeof(link), "%s/link", tmpdir);
+	snprintf(fifo, sizeof(fifo), "%s/fifo", tmpdir);
+	snprintf(outside, sizeof(outside), "%s.fifo", tmpdir);
+	snprintf(sentinel, sizeof(sentinel), "%s/sentinel", tmpdir);
+	TEST_ASSERT(symlink("nowhere", link) == 0);
+	TEST_ASSERT(mkfifo(fifo, 0644) == 0);
+
+	err = open_and_index(tmpdir, &xal);
+	TEST_ASSERT(err == 0);
+
+	err = xal_watch_filesystem(xal, NULL, NULL);
+	TEST_ASSERT(err == 0);
+
+	// Trigger IN_DELETE and IN_MOVED_FROM
+	TEST_ASSERT(unlink(link) == 0);
+	TEST_ASSERT(rename(fifo, outside) == 0);
+	TEST_ASSERT(!poll_until_dirty(xal, POLL_TIMEOUT_MS));
+
+	// The watch still sees a change made after them
+	fd = open(sentinel, O_CREAT | O_WRONLY, 0644);
+	TEST_ASSERT(fd >= 0);
+	close(fd);
+	TEST_ASSERT(poll_until_dirty(xal, POLL_TIMEOUT_MS));
+
+	unlink(sentinel);
+	unlink(outside);
 	xal_close(xal);
 	rmdir(tmpdir);
 
@@ -428,6 +471,7 @@ main(int argc, char *argv[])
 
 	TEST_RUN(test_dirty_detection_on_create);
 	TEST_RUN(test_dirty_detection_on_delete);
+	TEST_RUN(test_skipped_entry_removal);
 	TEST_RUN(test_watch_before_index);
 	TEST_RUN(test_stop_without_start);
 	TEST_RUN(test_start_stop);
