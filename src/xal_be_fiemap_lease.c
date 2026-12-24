@@ -245,6 +245,34 @@ ext_join(struct xal_extent *v, uint32_t n)
 	return out;
 }
 
+// Whether every block in old is at the same offset in now, and written if it was; holes in old
+// may be filled
+static bool
+ext_kept(const struct xal_extent *old, uint32_t nold, const struct xal_extent *now, uint32_t nnow)
+{
+	uint32_t j = 0;
+
+	for (uint32_t i = 0; i < nold; ++i) {
+		uint64_t off = old[i].start_offset, end = off + old[i].nblocks;
+
+		while (off < end) {
+			while (j < nnow && now[j].start_offset + now[j].nblocks <= off) {
+				++j;
+			}
+			if (j == nnow || now[j].start_offset > off ||
+			    ((old[i].flag | now[j].flag) & XAL_EXTENT_NOADDR) ||
+			    (now[j].flag & ~old[i].flag & XAL_EXTENT_UNWRITTEN) ||
+			    now[j].start_block + (off - now[j].start_offset) !=
+				old[i].start_block + (off - old[i].start_offset)) {
+				return false;
+			}
+			off = now[j].start_offset + now[j].nblocks;
+		}
+	}
+
+	return true;
+}
+
 static void
 lease_close(int fd)
 {
@@ -387,7 +415,7 @@ lease_evict_one(struct xal_lease_set *ls)
 
 /*
  * Called with ls->lock held, under which a VALID entry stays VALID. expire_ns is from
- * lease_expire_ns(), or 0 when the lease is not being broken.
+ * lease_expire_ns(), or the current time when a release failed.
  */
 static void
 lease_revoke(struct xal_lease_set *ls, uint32_t idx, uint64_t expire_ns)
@@ -979,7 +1007,8 @@ lease_held(struct xal_lease_set *ls, int fd)
  * Whether the extents handed to a reader may no longer hold the file's data: a release already
  * found so, or the kernel has let a writer past the broken lease, or, with recheck, the file no
  * longer maps as it did, as after a dedupe into it or the filesystem moving its data, which break
- * no lease, or the file has no link left, as after a rename over its path. Called by a reader,
+ * no lease, or the file has no link left, as after a rename over its path. -EAGAIN when holes or
+ * unwritten extents were filled and nothing else changed, -ESTALE for the rest. Called by a reader,
  * which keeps e->fd open and the extents in place.
  */
 static int
@@ -990,7 +1019,7 @@ lease_check(struct xal_lease_set *ls, struct xal_inode *inode, struct xal_lease_
 	uint64_t expire_ns;
 	struct xal_extent *old = NULL;
 	struct stat st;
-	uint32_t nold;
+	uint32_t nold = 0;
 	int err;
 
 	if (atomic_load(&e->stale)) {
@@ -1051,6 +1080,11 @@ lease_check(struct xal_lease_set *ls, struct xal_inode *inode, struct xal_lease_
 		    ((old[i].flag ^ vec.v[i].flag) & ~XAL_EXTENT_SHARED)) {
 			err = -ESTALE;
 		}
+	}
+	// A writer let past a lease whose break xal has not taken may have reused the same blocks
+	if (err == -ESTALE && old && ext_kept(old, nold, vec.v, vec.n) &&
+	    lease_held(ls, e->fd) == 1) {
+		err = -EAGAIN;
 	}
 	free(old);
 	free(vec.v);
@@ -1162,12 +1196,16 @@ xal_extents_release(struct xal *xal, struct xal_inode *inode)
 	err = lease_check(ls, inode, &ls->entries[idx]);
 	if (err) {
 		pthread_mutex_lock(&ls->lock);
-		if (err == -ESTALE) {
+		if (err == -ESTALE || err == -EAGAIN) {
 			ls->stats.stale++;
 		}
 		/* Other readers are told too, and the next acquire maps the file again */
-		atomic_store(&ls->entries[idx].stale, true);
-		lease_revoke(ls, idx, 0);
+		if (err != -EAGAIN) {
+			// After -EAGAIN they check for themselves, as more may have changed by then
+			atomic_store(&ls->entries[idx].stale, true);
+		}
+		// A break that comes later sets no deadline, so assume one if fdinfo cannot be read
+		lease_revoke(ls, idx, now_ns());
 		lease_unlock(ls);
 	}
 

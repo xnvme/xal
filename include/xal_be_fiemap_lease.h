@@ -30,8 +30,9 @@ struct xal_lease_entry {
 	atomic_uint readers; ///< Callers between xal_extents_acquire() and xal_extents_release()
 	uint32_t extent_cap; ///< Extents the region at inode->content.extents.extent_idx can hold
 	_Atomic uint64_t expire_ns; ///< CLOCK_MONOTONIC time from which a broken lease may have
-				    ///< timed out; 0 when it cannot, or after a stale release
-	atomic_bool stale;	    ///< A release found the extents may no longer hold the data
+				    ///< timed out, or of a release that revoked it; 0 when it
+				    ///< cannot
+	atomic_bool stale;	    ///< A release failed other than with -EAGAIN
 	atomic_bool ref;	    ///< Acquired since the eviction hand last passed
 	uint32_t slot;		    ///< Position in held[], or attached[] for ufd, while held; of
 				    ///< an inode no file holds, the next such inode

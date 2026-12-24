@@ -190,6 +190,17 @@ made by `cp --reflink` have, also wait for each other on the allocation
 group. `xal_opts.lease_no_recheck` leaves the FIEMAP out. Writes to the block
 device itself are not seen.
 
+When the FIEMAP shows only that holes or unwritten extents were filled, and
+`/proc/thread-self/fdinfo` that the lease is still held, the release returns
+`-EAGAIN` instead of `-ESTALE`. The blocks the reader was given are still at
+their offsets, so what it transferred through extents without
+`XAL_EXTENT_UNWRITTEN` is as good as after a return of 0. A hole or an
+unwritten extent that it took for zeros may hold data, even from a write that
+completed before the acquire, so those zeros are not to be trusted. A reader
+that took none for zeros can keep its result. The reader is counted out either
+way: to read again, start from `xal_extents_acquire()`, and limit the retries,
+as a file being written can change again.
+
 The lease is on the file, not on its path. A rename over the path, or an
 unlink, breaks none, so a file mapped before keeps the extents of the file
 xal opened, which still hold that file's data: the indexed path is followed
@@ -225,8 +236,9 @@ as `chmod()`, `setxattr()` or a new link, does too. Not seen: writes through
 a descriptor opened with `XFS_IOC_OPEN_BY_HANDLE`, which updates no ctime;
 without multigrain timestamps (XFS before Linux 6.13), a write in the same
 clock tick as the mapping; and an `O_DIRECT` write still in flight while the
-file is mapped, which the release's FIEMAP finds unless
-`xal_opts.lease_no_recheck` is set.
+file is mapped, which the release's FIEMAP finds, returning `-EAGAIN` if it
+only filled holes or unwritten extents, unless `xal_opts.lease_no_recheck` is
+set.
 
 It does not support `shm_name`. See `xal_extents_acquire()`,
 `xal_extents_release()` and `xal_extents_attach_fd()` in `include/libxal.h`.
