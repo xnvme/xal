@@ -829,6 +829,41 @@ def test_lease_attach_rw_own_write_found_with_no_recheck(cijoe):
     _own_write_found(cijoe, "xal_lease_attach_own_nr", "--no-recheck")
 
 
+def _change_found(cijoe, name, options, expected):
+    """Change a half written file through the descriptor holding its write lease without changing
+    its ctime, so that only the release's FIEMAP can find it, and check what the release returns."""
+
+    dev_path, mountpoint = _require_fixture(cijoe)
+    path = f"{mountpoint}/{name}"
+    _fill(cijoe, path, "A", 32768)
+    err, _ = cijoe.run(f"fallocate -l 65536 {path}")
+    assert not err, "fallocate failed"
+
+    pid, _, log = _start_hold(
+        cijoe, dev_path, mountpoint, path, f"--attach-rw --by-handle {options}"
+    )
+    try:
+        changes = re.findall(r"CHANGED err=(-?\d+) ctime_kept=(\d)", log.read_text())
+        assert changes and set(changes) == {("0", "1")}, log.read_text()
+
+        cijoe.run(f"sudo kill -USR1 {pid}")
+        err = int(_wait_for(log, RELEASED_RE, 10).group(1))
+        assert err == expected, f"release returned {err}, not {expected}"
+        _wait_for(log, REACQUIRED_RE, 30)
+    finally:
+        _stop_hold(cijoe, pid)
+
+    cijoe.run(f"rm -f {path}")
+
+
+def test_lease_release_again_after_fill(cijoe):
+    _change_found(cijoe, "xal_lease_fill", "--fill 49152", -EAGAIN)
+
+
+def test_lease_release_stale_after_fill_and_punch(cijoe):
+    _change_found(cijoe, "xal_lease_fill_punch", "--fill 49152 --punch 0", -ESTALE)
+
+
 def test_lease_attach_after_own_mapping(cijoe):
     """A file already under a lease of xal's own can be attached: xal drops its own descriptor and
     lease, and the one on the caller's descriptor is the only one left."""

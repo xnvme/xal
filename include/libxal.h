@@ -796,20 +796,27 @@ xal_extents_acquire(struct xal *xal, struct xal_inode *inode, struct xal_extents
  * FIEMAP and returns -ESTALE when the extents differ, or, for a file not attached, when it has no
  * link left, as after a rename over its path or an unlink, which finds changes that break no
  * lease, at the cost of a FIEMAP per release, see README.md. xal_opts.lease_no_recheck leaves it
- * out. After -ESTALE the file is mapped again on a later xal_extents_acquire(). Not seen: a
+ * out. When the extents differ only in that holes or unwritten extents were filled, as by an
+ * O_DIRECT write in flight while the file was mapped, and /proc/thread-self/fdinfo shows the lease
+ * still held, it returns -EAGAIN instead: the blocks the extents gave are still at their offsets,
+ * so a transfer through extents without XAL_EXTENT_UNWRITTEN is as good as after 0, but a hole or
+ * an unwritten extent taken for zeros may hold data, even from a write that completed before the
+ * acquire. After either the file is mapped again on a later xal_extents_acquire(). Not seen: a
  * mapping that changed and changed back, a file renamed away or with another link left, writes to
- * the block device, and a break that xal's thread has not taken yet; when
- * /proc/thread-self/fdinfo cannot be read, as without /proc, one taken more than 250 ms
- * after the kernel issued it, with lease-break-time as last read, 45 s if never. In other watch
- * modes this does nothing.
+ * the block device, and a break that xal's thread has not taken yet; when /proc/thread-self/fdinfo
+ * cannot be read, as without /proc, one taken more than 250 ms after the kernel issued it, with
+ * lease-break-time as last read, 45 s if never. In other watch modes this does nothing.
  *
  * @param xal The xal struct obtained when opened with xal_open() or xal_open_from_uri()
  * @param inode The inode passed to xal_extents_acquire()
  *
- * @return On success, 0. -ESTALE when the data read through the extents may not be the file's,
- * -EINVAL when the file has no reader to count out, -ECHILD in a forked child, other negative
- * errno when the check could not be made. Except with -EINVAL and -ECHILD the caller is counted
- * out, and on any error it must not trust what it read.
+ * @return On success, 0. -EAGAIN when only holes or unwritten extents were filled: a caller that
+ * took none for zeros may keep what it transferred, any other must not trust the zeros and may read
+ * again from xal_extents_acquire(). -ESTALE when the data read through the extents may not be the
+ * file's, -EINVAL when the file has no reader to count out, -ECHILD in a forked child, other
+ * negative errno when the check could not be made. Except with -EINVAL and -ECHILD the caller is
+ * counted out, so it must not release again, and on any error other than -EAGAIN it must not trust
+ * what it transferred.
  */
 int
 xal_extents_release(struct xal *xal, struct xal_inode *inode);
@@ -876,9 +883,9 @@ struct xal_lease_stats {
 	uint64_t mapped;  ///< Files mapped under a lease, counting re-maps
 	uint64_t refused; ///< Refused leases: open for writing, or, for a write lease, elsewhere
 	uint64_t breaks;  ///< Lease-break notifications received
-	uint64_t revoked; ///< Leases released after a break, or after a release found them stale
+	uint64_t revoked; ///< Leases released after a break, or after a release counted in stale
 	uint64_t rescans; ///< Times every lease was checked because notifications were lost
-	uint64_t stale;	  ///< Releases that found the extents may no longer hold the file's data
+	uint64_t stale;	  ///< Releases that found the extents out of date: -ESTALE or -EAGAIN
 	uint64_t evicted; ///< Leases dropped on files without readers, to stay within lease_max
 };
 
