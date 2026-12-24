@@ -8,7 +8,8 @@
  * hold the file's data meanwhile.
  *
  * Usage: xal_lease_hold [--no-recheck] [--max <n>] [--batch <n>] [--exhaust]
- *                       [--attach | --attach-rw [--write-own]] [--map-first] [--hold-open]
+ *                       [--attach | --attach-rw [--write-own] [--by-handle [--fill <offset>]
+ *                       [--punch <offset>]]] [--map-first] [--hold-open]
  *                       [--no-index [--cycles <n> [--other <file2>]]] [--link <file2>]
  *                       [--probe | --shm | --thread | --fork | --orphan | --idle <file2> |
  *                        --sweep] <dev_uri> <mountpoint> <file>
@@ -22,7 +23,11 @@
  * prints LEASES=<leases on <file> in /proc/locks>. After xal_close() it prints CLOSED
  * lease=<F_GETLEASE> fd_open=<1 if the descriptor is still open>. --write-own, before LEASE_READY,
  * writes "W" at offset 0 through the descriptor, printing WROTE err=<err> lease=<F_GETLEASE>
- * byte=<the file's first byte as read through it>. With --idle, IDLE_DONE lease=<F_GETLEASE>
+ * byte=<the file's first byte as read through it>. --by-handle opens the descriptor to attach with
+ * XFS_IOC_OPEN_BY_HANDLE and O_DIRECT, so that changes through it leave the ctime alone. Before
+ * LEASE_READY, --fill then writes 4 KiB of "F" at <offset> and --punch punches 4 KiB out there,
+ * printing CHANGED err=<err> ctime_kept=<1 if the ctime is the same>.
+ * With --idle, IDLE_DONE lease=<F_GETLEASE>
  * evicted=<n> follows the idle files. With an attached descriptor, --probe also prints DETACH_HELD
  * err=<err> for a detach between the acquire and the release, then, with --link <file2>, a hard
  * link of <file>, breaks the lease with its own O_NONBLOCK open for writing, prints BROKEN
@@ -98,6 +103,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <xfs/xfs.h>
+
 #include <libxal.h>
 
 static volatile sig_atomic_t g_release = 0;
@@ -106,6 +113,9 @@ static volatile sig_atomic_t g_stop = 0;
 static int g_attach = -1; ///< open() flags of --attach or --attach-rw
 static int g_fd = -1;	  ///< The attached descriptor
 static bool g_write_own;
+static bool g_by_handle;
+static long long g_fill = -1;  ///< --fill: offset, or -1
+static long long g_punch = -1; ///< --punch: offset, or -1
 static bool g_map_first;
 static bool g_hold_open;
 static bool g_no_index;
@@ -120,6 +130,59 @@ on_signal(int signo)
 	} else {
 		g_stop = 1;
 	}
+}
+
+// Open path with XFS_IOC_OPEN_BY_HANDLE, which leaves the ctime alone on changes
+static int
+open_by_handle(const char *mountpoint, char *path, int flags)
+{
+	char handle[128];
+	__u32 len = sizeof(handle);
+	struct xfs_fsop_handlereq req = {.path = path, .ohandle = handle, .ohandlen = &len};
+	int mfd, fd = -1, err = 0;
+
+	mfd = open(mountpoint, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (mfd < 0) {
+		return -1;
+	}
+	if (!ioctl(mfd, XFS_IOC_PATH_TO_HANDLE, &req)) {
+		req = (struct xfs_fsop_handlereq){
+		    .oflags = flags, .ihandle = handle, .ihandlen = len};
+		fd = ioctl(mfd, XFS_IOC_OPEN_BY_HANDLE, &req);
+	}
+	err = errno;
+	close(mfd);
+	errno = err;
+
+	return fd;
+}
+
+// Fill or punch out 4 KiB at offset through the attached descriptor, and print the result
+static void
+change(long long offset, bool fill)
+{
+	struct stat before = {0}, after = {0};
+	void *buf = NULL;
+	int err = 0;
+
+	fstat(g_fd, &before);
+	if (fill) {
+		err = -posix_memalign(&buf, 4096, 4096);
+		if (!err) {
+			ssize_t n;
+
+			memset(buf, 'F', 4096);
+			n = pwrite(g_fd, buf, 4096, offset);
+			err = n == 4096 ? 0 : n < 0 ? -errno : -EIO;
+		}
+		free(buf);
+	} else if (fallocate(g_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset, 4096)) {
+		err = -errno;
+	}
+	fstat(g_fd, &after);
+	printf("CHANGED err=%d ctime_kept=%d\n", err,
+	       before.st_ctim.tv_sec == after.st_ctim.tv_sec &&
+		   before.st_ctim.tv_nsec == after.st_ctim.tv_nsec);
 }
 
 static uint64_t
@@ -592,6 +655,12 @@ hold(struct xal *xal, struct xal_inode *inode, struct xal_inode *idle, bool on_t
 		}
 		printf("WROTE err=%d lease=%d byte=%c\n", err, fcntl(g_fd, F_GETLEASE), byte);
 	}
+	if (g_fill >= 0) {
+		change(g_fill, true);
+	}
+	if (g_punch >= 0) {
+		change(g_punch, false);
+	}
 	/* Left open, so that nothing is free when the lease is broken and released */
 	while (g_exhaust && open("/dev/null", O_RDONLY) >= 0) {
 		;
@@ -651,6 +720,9 @@ main(int argc, char *argv[])
 	    {"attach", no_argument, NULL, 'a'},
 	    {"attach-rw", no_argument, NULL, 'A'},
 	    {"write-own", no_argument, NULL, 'W'},
+	    {"by-handle", no_argument, NULL, 'B'},
+	    {"fill", required_argument, NULL, 'F'},
+	    {"punch", required_argument, NULL, 'P'},
 	    {"map-first", no_argument, NULL, 'M'},
 	    {"hold-open", no_argument, NULL, 'H'},
 	    {"link", required_argument, NULL, 'L'},
@@ -694,6 +766,18 @@ main(int argc, char *argv[])
 			g_write_own = true;
 			continue;
 		}
+		if (c == 'B') {
+			g_by_handle = true;
+			continue;
+		}
+		if (c == 'F') {
+			g_fill = strtoll(optarg, NULL, 0);
+			continue;
+		}
+		if (c == 'P') {
+			g_punch = strtoll(optarg, NULL, 0);
+			continue;
+		}
 		if (c == 'M') {
 			g_map_first = true;
 			continue;
@@ -732,10 +816,15 @@ main(int argc, char *argv[])
 	    (g_attach < 0 || g_map_first || link_path || mode == 'i' || mode == 'w')) {
 		mode = '?';
 	}
+	if (((g_fill >= 0 || g_punch >= 0) && !g_by_handle) ||
+	    (g_by_handle && g_attach != O_RDWR)) {
+		mode = '?';
+	}
 	if (mode == '?' || argc - optind != 3 || (g_write_own && g_attach != O_RDWR)) {
 		fprintf(stderr,
 			"Usage: %s [--no-recheck] [--max <n>] [--batch <n>] [--exhaust] "
-			"[--attach | --attach-rw [--write-own]] [--map-first] [--hold-open] "
+			"[--attach | --attach-rw [--write-own] [--by-handle [--fill <offset>] "
+			"[--punch <offset>]]] [--map-first] [--hold-open] "
 			"[--no-index [--cycles <n> [--other <file2>]]] [--link <file2>] "
 			"[--probe | --shm | --thread | --fork | --orphan | --idle <file2> | "
 			"--sweep] "
@@ -797,7 +886,11 @@ main(int argc, char *argv[])
 	if (g_attach >= 0) {
 		int open_err, held = -1;
 
-		g_fd = open(argv[2], g_attach | O_CLOEXEC);
+		if (g_by_handle) {
+			g_fd = open_by_handle(argv[1], argv[2], g_attach | O_DIRECT | O_CLOEXEC);
+		} else {
+			g_fd = open(argv[2], g_attach | O_CLOEXEC);
+		}
 		open_err = g_fd < 0 ? -errno : 0;
 		if (g_hold_open) {
 			held = open(argv[2], O_RDONLY | O_CLOEXEC);
